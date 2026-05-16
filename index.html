@@ -1,0 +1,432 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8"/>
+<meta name="viewport" content="width=device-width, initial-scale=1.0"/>
+<title>ContractFlow — itsmorse.com</title>
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@tabler/icons-webfont@3.19.0/dist/tabler-icons.min.css"/>
+<script src="https://cdn.jsdelivr.net/npm/react@18/umd/react.production.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/react-dom@18/umd/react-dom.production.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/@babel/standalone/babel.min.js"></script>
+<style>
+  *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+  body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; background: #f5f5f4; color: #1a1a1a; min-height: 100vh; }
+  input, select, textarea, button { font-family: inherit; font-size: 13px; }
+  input[type="text"], input[type="date"], input[type="email"], textarea {
+    width: 100%; padding: 8px 10px; border: 1px solid #d1d5db; border-radius: 8px;
+    background: #fff; color: #1a1a1a; outline: none; transition: border 0.15s;
+  }
+  input:focus, textarea:focus { border-color: #185FA5; box-shadow: 0 0 0 3px rgba(24,95,165,0.1); }
+  button { cursor: pointer; border-radius: 8px; border: 1px solid #d1d5db; background: #fff; color: #1a1a1a; padding: 8px 14px; transition: all 0.15s; }
+  button:hover { background: #f5f5f4; }
+  a { color: inherit; text-decoration: none; }
+</style>
+</head>
+<body>
+<div id="root"></div>
+
+<script type="text/babel">
+const { useState, useRef } = React;
+
+/* ── CONFIG ── Update these for your SharePoint environment */
+const CONFIG = {
+  site: "https://itsmorse.sharepoint.com/sites/Morse-helpdesk",
+  contractsListId: "900df9c4-9a33-4ce5-aec4-7ca43a6de7b1",
+  tasksListId: "57f49f18-3a59-46b0-a587-47ea9db8d39b",
+  fromEmail: "helpdesk@itsmorse.com",
+  reviewPageUrl: window.location.origin + "/review.html",
+  m365McpUrl: "https://microsoft365.mcp.claude.com/mcp",
+};
+
+/* ── HELPERS ── */
+const AVC = [{bg:"#E6F1FB",c:"#185FA5"},{bg:"#EAF3DE",c:"#3B6D11"},{bg:"#EEEDFE",c:"#534AB7"},{bg:"#FBEAF0",c:"#993556"},{bg:"#FAEEDA",c:"#854F0B"}];
+const SBADGE = {
+  Pending:         { bg:"#FAEEDA", col:"#854F0B", bd:"#FAC775" },
+  Reviewed:        { bg:"#EAF3DE", col:"#3B6D11", bd:"#C0DD97" },
+  "Needs Changes": { bg:"#FAECE7", col:"#712B13", bd:"#F0997B" },
+  Overdue:         { bg:"#FCEBEB", col:"#A32D2D", bd:"#F7C1C1" },
+};
+function fmt(d) { if (!d) return "—"; return new Date(d).toLocaleDateString("en-US", {month:"short",day:"numeric",year:"numeric"}); }
+function parseFn(url) { if (!url) return null; try { const p = new URL(url).pathname.split("/"); return decodeURIComponent(p[p.length-1]) || null; } catch { return url.split("/").pop() || null; } }
+async function callClaude(system, userMsg) {
+  const r = await fetch("https://api.anthropic.com/v1/messages", {
+    method: "POST", headers: {"Content-Type":"application/json"},
+    body: JSON.stringify({ model:"claude-sonnet-4-20250514", max_tokens:1000, system, messages:[{role:"user",content:userMsg}], mcp_servers:[{type:"url",url:CONFIG.m365McpUrl,name:"m365"}] })
+  });
+  const d = await r.json();
+  if (d.error) throw new Error(d.error.message || "API error");
+  return d.content.filter(b=>b.type==="text").map(b=>b.text).join("");
+}
+
+/* ── SUB-COMPONENTS ── */
+function Av({ name, size=32 }) {
+  const ini = name.split(" ").map(n=>n[0]).join("").slice(0,2);
+  const x = AVC[name.charCodeAt(0) % AVC.length];
+  return <div style={{width:size,height:size,borderRadius:"50%",background:x.bg,color:x.c,display:"flex",alignItems:"center",justifyContent:"center",fontSize:size*.34,fontWeight:600,flexShrink:0}}>{ini}</div>;
+}
+function Badge({ status }) {
+  const s = SBADGE[status] || SBADGE.Pending;
+  return <span style={{background:s.bg,color:s.col,border:`1px solid ${s.bd}`,borderRadius:6,padding:"2px 9px",fontSize:11,fontWeight:600,whiteSpace:"nowrap"}}>{status}</span>;
+}
+function Stat({ label, value, col }) {
+  return <div style={{background:"#fff",border:"1px solid #e5e7eb",borderRadius:10,padding:"0.875rem 1rem",flex:1}}><p style={{fontSize:12,color:"#6b7280",margin:"0 0 3px"}}>{label}</p><p style={{fontSize:22,fontWeight:600,margin:0,color:col||"#1a1a1a"}}>{value}</p></div>;
+}
+function StepBar({ step, labels }) {
+  return (
+    <div style={{display:"flex",alignItems:"center",marginBottom:"1.5rem"}}>
+      {labels.map((l,i) => {
+        const n=i+1, act=n===step, dn=n<step;
+        return (
+          <div key={i} style={{display:"flex",alignItems:"center",flex:i<labels.length-1?1:"none"}}>
+            <div style={{display:"flex",alignItems:"center",gap:7,flexShrink:0}}>
+              <div style={{width:22,height:22,borderRadius:"50%",background:dn?"#3B6D11":act?"#185FA5":"transparent",border:dn||act?"none":"1px solid #d1d5db",display:"flex",alignItems:"center",justifyContent:"center",fontSize:11,fontWeight:600,color:dn||act?"#fff":"#9ca3af"}}>
+                {dn ? <i className="ti ti-check" style={{fontSize:11}}/> : n}
+              </div>
+              <span style={{fontSize:12,fontWeight:act?600:400,color:act?"#1a1a1a":"#9ca3af",whiteSpace:"nowrap"}}>{l}</span>
+            </div>
+            {i<labels.length-1 && <div style={{flex:1,height:1,background:"#e5e7eb",margin:"0 10px"}}/>}
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
+/* ── PEOPLE PICKER ── */
+function PeoplePicker({ selected, onAdd, onRemove }) {
+  const [q, setQ] = useState("");
+  const [res, setRes] = useState([]);
+  const [loading, setLoading] = useState(false);
+  const [open, setOpen] = useState(false);
+  const tmr = useRef(null);
+
+  async function search(v) {
+    if (v.length < 2) { setRes([]); setOpen(false); return; }
+    setLoading(true); setOpen(true);
+    try {
+      const txt = await callClaude(
+        "Search M365 directory for users. Return ONLY a JSON array [{displayName,email,jobTitle}], max 5. No markdown.",
+        `Search M365 for: "${v}"`
+      );
+      setRes(JSON.parse(txt.replace(/```json|```/g,"").trim()) || []);
+    } catch { setRes([]); }
+    finally { setLoading(false); }
+  }
+
+  const already = selected.map(s => s.email);
+
+  return (
+    <div>
+      {selected.length > 0 && (
+        <div style={{display:"flex",flexWrap:"wrap",gap:6,marginBottom:8}}>
+          {selected.map((u,i) => (
+            <div key={i} style={{display:"inline-flex",alignItems:"center",gap:5,padding:"3px 8px 3px 4px",background:"#f3f4f6",border:"1px solid #e5e7eb",borderRadius:20}}>
+              <Av name={u.displayName} size={18}/>
+              <span style={{fontSize:12,fontWeight:500}}>{u.displayName}</span>
+              <button onClick={()=>onRemove(i)} style={{background:"none",border:"none",padding:0,cursor:"pointer",color:"#6b7280",lineHeight:1,borderRadius:4}} aria-label="Remove">
+                <i className="ti ti-x" style={{fontSize:11}}/>
+              </button>
+            </div>
+          ))}
+        </div>
+      )}
+      <div style={{position:"relative"}}>
+        <i className="ti ti-search" style={{position:"absolute",left:10,top:"50%",transform:"translateY(-50%)",fontSize:13,color:"#9ca3af",pointerEvents:"none"}} aria-hidden="true"/>
+        <input value={q} onChange={e=>{setQ(e.target.value);clearTimeout(tmr.current);tmr.current=setTimeout(()=>search(e.target.value),400);}} onFocus={()=>q.length>=2&&setOpen(true)} onBlur={()=>setTimeout(()=>setOpen(false),180)} placeholder="Search M365 directory to add reviewers…" style={{paddingLeft:32}}/>
+        {loading && <i className="ti ti-refresh" style={{position:"absolute",right:10,top:"50%",transform:"translateY(-50%)",fontSize:13,color:"#9ca3af"}} aria-hidden="true"/>}
+      </div>
+      {open && res.length > 0 && (
+        <div style={{background:"#fff",border:"1px solid #e5e7eb",borderRadius:8,marginTop:4,overflow:"hidden",boxShadow:"0 4px 12px rgba(0,0,0,0.08)"}}>
+          {res.filter(u=>!already.includes(u.email)).map((u,i,arr) => (
+            <div key={i} onMouseDown={()=>{onAdd(u);setQ("");setOpen(false);}} style={{display:"flex",alignItems:"center",gap:10,padding:"9px 12px",cursor:"pointer",borderBottom:i<arr.length-1?"1px solid #f3f4f6":"none"}} onMouseEnter={e=>e.currentTarget.style.background="#f9fafb"} onMouseLeave={e=>e.currentTarget.style.background="transparent"}>
+              <Av name={u.displayName} size={28}/>
+              <div><p style={{margin:0,fontSize:13,fontWeight:500}}>{u.displayName}</p><p style={{margin:0,fontSize:11,color:"#6b7280"}}>{u.jobTitle ? u.jobTitle+" · " : ""}{u.email}</p></div>
+            </div>
+          ))}
+        </div>
+      )}
+      {open && !loading && res.length===0 && q.length>=2 && (
+        <div style={{padding:"10px 12px",background:"#f9fafb",border:"1px solid #e5e7eb",borderRadius:8,marginTop:4,fontSize:13,color:"#6b7280"}}>No users found in M365</div>
+      )}
+    </div>
+  );
+}
+
+/* ── ASSIGNMENT FORM ── */
+function AssignmentForm({ onDone, onCancel }) {
+  const [step, setStep] = useState(1);
+  const [form, setForm] = useState({ docLink:"", dueDate:"", notes:"" });
+  const [reviewers, setReviewers] = useState([]);
+  const [sending, setSending] = useState(false);
+  const [err, setErr] = useState("");
+
+  const fn = parseFn(form.docLink);
+  const canGo = form.docLink && reviewers.length > 0 && form.dueDate;
+  const dFmt = form.dueDate ? fmt(form.dueDate) : "";
+
+  async function send() {
+    setSending(true); setErr("");
+    try {
+      const emailBodies = reviewers.map(rv => {
+        const first = rv.displayName.split(" ")[0];
+        return `TO: ${rv.email}
+SUBJECT: Action Required — Contract Section Review — ${fn || "Contract"}
+FROM: ${CONFIG.fromEmail}
+IMPORTANCE: High
+BODY:
+<div style="font-family:Segoe UI;max-width:600px;padding:20px">
+  <h4>Hello ${first},</h4>
+  <p>You have been assigned to review <strong>${fn || form.docLink}</strong>. Please complete your review by <strong>${dFmt}</strong>.</p>
+  <p><b>Contract:</b> <a href="${form.docLink}">${fn || form.docLink}</a></p>
+  <p><b>Due Date:</b> ${dFmt}</p>
+  ${form.notes ? `<p><b>Notes:</b><br/>${form.notes}</p>` : ""}
+  <br/>
+  <a href="${CONFIG.reviewPageUrl}?token=TOKEN_PLACEHOLDER_${rv.email}" style="padding:12px 20px;background:#16a34a;color:#fff;border-radius:6px;text-decoration:none;font-weight:bold;margin-right:10px;display:inline-block">Reviewed ✅</a>
+  <a href="${CONFIG.reviewPageUrl}?token=TOKEN_PLACEHOLDER_${rv.email}&action=NeedsChanges" style="padding:12px 20px;background:#ea580c;color:#fff;border-radius:6px;text-decoration:none;font-weight:bold;display:inline-block">Needs Changes ✍️</a>
+</div>`;
+      }).join("\n---NEXT EMAIL---\n");
+
+      await callClaude(
+        `You are a SharePoint and Outlook assistant. Do the following in order:
+1. Create a record in the Contract Tracker SharePoint list (site: ${CONFIG.site}, list: ${CONFIG.contractsListId}) with Title="${fn}", Status="Pending", DueDate="${form.dueDate}", Notes="${form.notes}", ContractDocumentURL="${form.docLink}".
+2. For each reviewer, create a Reviewer Task record in list ${CONFIG.tasksListId} with a unique GUID token, linking to the contract record.
+3. Send each email below via Outlook from ${CONFIG.fromEmail}, replacing TOKEN_PLACEHOLDER with the actual generated token.
+After all done, respond: {"success":true}`,
+        `Process ${reviewers.length} reviewer assignment(s):\n${emailBodies}`
+      );
+      setStep(3);
+    } catch (e) {
+      setErr("Could not complete. Check your M365 connection: " + e.message);
+    } finally { setSending(false); }
+  }
+
+  return (
+    <div>
+      <StepBar step={step} labels={["Contract details","Preview emails","Sent"]}/>
+
+      {step===1 && (
+        <div style={{display:"flex",flexDirection:"column",gap:14}}>
+          <div>
+            <label style={{fontSize:12,color:"#6b7280",display:"block",marginBottom:4}}>SharePoint document link</label>
+            <div style={{position:"relative"}}>
+              <i className="ti ti-link" style={{position:"absolute",left:10,top:"50%",transform:"translateY(-50%)",fontSize:13,color:"#9ca3af",pointerEvents:"none"}} aria-hidden="true"/>
+              <input value={form.docLink} onChange={e=>setForm(p=>({...p,docLink:e.target.value}))} placeholder="Paste SharePoint file URL…" style={{paddingLeft:32}}/>
+            </div>
+            {fn && <div style={{display:"inline-flex",alignItems:"center",gap:6,marginTop:5,padding:"4px 10px",background:"#E6F1FB",borderRadius:6}}><i className="ti ti-file-description" style={{fontSize:13,color:"#185FA5"}} aria-hidden="true"/><span style={{fontSize:12,color:"#0C447C"}}>{fn}</span></div>}
+          </div>
+          <div>
+            <label style={{fontSize:12,color:"#6b7280",display:"block",marginBottom:4}}>Reviewers <span style={{color:"#9ca3af",fontWeight:400}}>— multiple allowed, each gets their own unique link</span></label>
+            <PeoplePicker selected={reviewers} onAdd={u=>setReviewers(p=>[...p,u])} onRemove={i=>setReviewers(p=>p.filter((_,j)=>j!==i))}/>
+          </div>
+          <div>
+            <label style={{fontSize:12,color:"#6b7280",display:"block",marginBottom:4}}>Due date</label>
+            <input type="date" value={form.dueDate} onChange={e=>setForm(p=>({...p,dueDate:e.target.value}))}/>
+          </div>
+          <div>
+            <label style={{fontSize:12,color:"#6b7280",display:"block",marginBottom:4}}>Notes for reviewers</label>
+            <textarea value={form.notes} onChange={e=>setForm(p=>({...p,notes:e.target.value}))} placeholder="e.g. Focus on section 4 — confidentiality and IP assignment clauses" rows={3} style={{resize:"vertical"}}/>
+          </div>
+          <div style={{display:"flex",gap:8,marginTop:4}}>
+            <button onClick={onCancel} style={{padding:"9px 16px",fontSize:13}}>Cancel</button>
+            <button onClick={()=>canGo&&setStep(2)} style={{flex:1,padding:"9px 0",background:canGo?"#185FA5":"#f3f4f6",color:canGo?"#fff":"#9ca3af",border:"none",fontSize:13,fontWeight:600,cursor:canGo?"pointer":"default",display:"flex",alignItems:"center",justifyContent:"center",gap:6}}>
+              Preview {reviewers.length||""} email{reviewers.length!==1?"s":""} <i className="ti ti-arrow-right" style={{fontSize:13}} aria-hidden="true"/>
+            </button>
+          </div>
+          {!canGo && <p style={{textAlign:"center",fontSize:11,color:"#9ca3af"}}>Add a document link, at least one reviewer, and a due date</p>}
+        </div>
+      )}
+
+      {step===2 && (
+        <div>
+          <p style={{fontSize:13,color:"#6b7280",margin:"0 0 1rem"}}>{reviewers.length} email{reviewers.length!==1?"s":""} will be sent from <strong style={{color:"#1a1a1a"}}>{CONFIG.fromEmail}</strong> — each with a unique token for one-click response.</p>
+          <div style={{display:"flex",flexDirection:"column",gap:10,marginBottom:"0.875rem"}}>
+            {reviewers.map((rv,i) => (
+              <div key={i} style={{background:"#fff",border:"1px solid #e5e7eb",borderRadius:12,overflow:"hidden"}}>
+                <div style={{padding:"0.625rem 1rem",borderBottom:"1px solid #f3f4f6",background:"#f9fafb",display:"flex",alignItems:"center",gap:8}}>
+                  <div style={{width:22,height:22,borderRadius:"50%",background:"#E6F1FB",display:"flex",alignItems:"center",justifyContent:"center"}}><i className="ti ti-mail" style={{fontSize:11,color:"#185FA5"}} aria-hidden="true"/></div>
+                  <span style={{fontSize:11,color:"#6b7280"}}>To</span>
+                  <Av name={rv.displayName} size={14}/>
+                  <span style={{fontSize:12,fontWeight:500}}>{rv.displayName}</span>
+                  <span style={{fontSize:11,color:"#6b7280"}}>{rv.email}</span>
+                  <span style={{marginLeft:"auto",fontSize:10,color:"#9ca3af",background:"#fff",padding:"2px 6px",borderRadius:4,border:"1px solid #e5e7eb",fontFamily:"monospace"}}>unique token</span>
+                </div>
+                <div style={{padding:"0.5rem 1rem",borderBottom:"1px solid #f3f4f6",background:"#f9fafb"}}>
+                  <p style={{margin:0,fontSize:12,fontWeight:500}}>Action Required — Contract Section Review — {fn||"Contract"}</p>
+                </div>
+                <div style={{padding:"0.875rem 1rem",fontSize:12,lineHeight:1.75}}>
+                  <p style={{margin:"0 0 6px"}}>Hi {rv.displayName.split(" ")[0]},</p>
+                  <p style={{margin:"0 0 6px"}}>You have been assigned to review <strong>{fn||form.docLink}</strong>. Please complete your review by <strong>{dFmt}</strong>.</p>
+                  {form.notes && <p style={{margin:"6px 0",padding:"7px 10px",background:"#f9fafb",borderRadius:6,color:"#6b7280"}}><span style={{fontWeight:500,color:"#1a1a1a"}}>Notes:</span> {form.notes}</p>}
+                  <div style={{display:"flex",gap:8,marginTop:10}}>
+                    <div style={{padding:"8px 16px",background:"#16a34a",color:"#fff",borderRadius:6,fontSize:12,fontWeight:600}}>Reviewed ✅</div>
+                    <div style={{padding:"8px 16px",background:"#ea580c",color:"#fff",borderRadius:6,fontSize:12,fontWeight:600}}>Needs Changes ✍️</div>
+                  </div>
+                </div>
+              </div>
+            ))}
+          </div>
+          <div style={{display:"flex",alignItems:"center",gap:6,padding:"8px 10px",background:"#FAEEDA",borderRadius:8,marginBottom:"0.875rem",border:"1px solid #FAC775"}}>
+            <i className="ti ti-bell" style={{fontSize:13,color:"#854F0B"}} aria-hidden="true"/>
+            <span style={{fontSize:12,color:"#854F0B"}}>Daily reminder flow will re-send every day until each reviewer responds</span>
+          </div>
+          {err && <p style={{fontSize:12,color:"#A32D2D",margin:"0 0 10px",padding:"8px 12px",background:"#FCEBEB",borderRadius:8}}>{err}</p>}
+          <div style={{display:"flex",gap:8}}>
+            <button onClick={()=>setStep(1)} style={{padding:"9px 16px",fontSize:13,flexShrink:0}}><i className="ti ti-arrow-left" style={{fontSize:13,marginRight:4}} aria-hidden="true"/>Back</button>
+            <button onClick={send} disabled={sending} style={{flex:1,padding:"9px 0",background:sending?"#f3f4f6":"#185FA5",color:sending?"#9ca3af":"#fff",border:"none",fontSize:13,fontWeight:600,cursor:sending?"default":"pointer",display:"flex",alignItems:"center",justifyContent:"center",gap:6}}>
+              {sending ? <><i className="ti ti-refresh" style={{fontSize:14}} aria-hidden="true"/>Sending…</> : <><i className="ti ti-send" style={{fontSize:14}} aria-hidden="true"/>Send {reviewers.length} email{reviewers.length!==1?"s":""} via Outlook</>}
+            </button>
+          </div>
+        </div>
+      )}
+
+      {step===3 && (
+        <div style={{textAlign:"center",padding:"1.5rem 0"}}>
+          <div style={{width:52,height:52,borderRadius:"50%",background:"#EAF3DE",display:"flex",alignItems:"center",justifyContent:"center",margin:"0 auto 1rem"}}><i className="ti ti-circle-check" style={{fontSize:26,color:"#3B6D11"}} aria-hidden="true"/></div>
+          <p style={{fontSize:17,fontWeight:600,margin:"0 0 4px"}}>{reviewers.length} notification{reviewers.length!==1?"s":""} sent</p>
+          <p style={{fontSize:13,color:"#6b7280",margin:"0 0 1.5rem"}}>{reviewers.map(r=>r.displayName.split(" ")[0]).join(", ")} {reviewers.length===1?"has":"have"} been notified via Outlook.</p>
+          <div style={{background:"#f9fafb",borderRadius:10,padding:"0.875rem 1.25rem",textAlign:"left",marginBottom:"1.25rem",border:"1px solid #e5e7eb"}}>
+            {[["Document",fn||"—"],["Reviewers",reviewers.map(r=>r.displayName).join(", ")],["Due date",dFmt],["Sent from",CONFIG.fromEmail],["Reminders","Daily until responded"],["Status","Pending"]].map(([k,v],i,a) => (
+              <div key={k} style={{display:"flex",justifyContent:"space-between",padding:"6px 0",borderBottom:i<a.length-1?"1px solid #e5e7eb":"none",gap:12}}>
+                <span style={{fontSize:12,color:"#6b7280",flexShrink:0}}>{k}</span>
+                <span style={{fontSize:12,fontWeight:500,color:k==="Status"?"#854F0B":k==="Reminders"?"#854F0B":"#1a1a1a",textAlign:"right"}}>{v}</span>
+              </div>
+            ))}
+          </div>
+          <button onClick={onDone} style={{width:"100%",padding:"9px 0",fontSize:13,fontWeight:500,cursor:"pointer",display:"flex",alignItems:"center",justifyContent:"center",gap:6}}>
+            <i className="ti ti-arrow-left" style={{fontSize:13}} aria-hidden="true"/>Back to dashboard
+          </button>
+        </div>
+      )}
+    </div>
+  );
+}
+
+/* ── MANAGER DASHBOARD ── */
+function ManagerView({ contracts, tasks, setContracts, setTasks }) {
+  const [filter, setFilter] = useState("All");
+  const [showForm, setShowForm] = useState(false);
+  const [expanded, setExpanded] = useState(null);
+
+  const m = { total:contracts.length, pending:contracts.filter(c=>c.status==="Pending").length, reviewed:contracts.filter(c=>c.status==="Reviewed").length, needs:contracts.filter(c=>c.status==="Needs Changes").length };
+  const shown = filter==="All" ? contracts : contracts.filter(c=>c.status===filter);
+  const lborder = s => s==="Reviewed"?"#639922":s==="Needs Changes"?"#D85A30":"#EF9F27";
+
+  if (showForm) return (
+    <div style={{maxWidth:580,margin:"0 auto",padding:"1.5rem"}}>
+      <div style={{marginBottom:"1.25rem"}}><p style={{fontSize:18,fontWeight:600,margin:"0 0 2px"}}>New contract review</p><p style={{fontSize:13,color:"#6b7280",margin:0}}>Assign reviewers and send notifications via Outlook</p></div>
+      <AssignmentForm onDone={()=>{setContracts(p=>[{id:Date.now(),title:"New Contract.pdf",cid:`CTR-${p.length+1}`,status:"Pending",due:"2026-05-30",notes:"",url:"#"},...p]);setShowForm(false);}} onCancel={()=>setShowForm(false)}/>
+    </div>
+  );
+
+  return (
+    <div style={{maxWidth:900,margin:"0 auto",padding:"1.5rem"}}>
+      <div style={{display:"flex",alignItems:"center",justifyContent:"space-between",marginBottom:"1.25rem"}}>
+        <div><p style={{fontSize:20,fontWeight:600,margin:"0 0 2px"}}>Contract reviews</p><p style={{fontSize:13,color:"#6b7280",margin:0}}>itsmorse.sharepoint.com · Morse Helpdesk</p></div>
+        <button onClick={()=>setShowForm(true)} style={{display:"flex",alignItems:"center",gap:6,padding:"8px 16px",background:"#185FA5",color:"#fff",border:"none",fontSize:13,fontWeight:600}}>
+          <i className="ti ti-plus" style={{fontSize:14}} aria-hidden="true"/>Assign review
+        </button>
+      </div>
+
+      <div style={{display:"flex",gap:10,marginBottom:"1.25rem"}}>
+        <Stat label="Total" value={m.total}/>
+        <Stat label="Pending" value={m.pending} col="#854F0B"/>
+        <Stat label="Reviewed" value={m.reviewed} col="#3B6D11"/>
+        <Stat label="Needs changes" value={m.needs} col="#712B13"/>
+      </div>
+
+      <div style={{display:"flex",gap:2,marginBottom:"1rem",borderBottom:"1px solid #e5e7eb",paddingBottom:"0.75rem"}}>
+        {["All","Pending","Reviewed","Needs Changes"].map(f => (
+          <button key={f} onClick={()=>setFilter(f)} style={{padding:"5px 12px",border:"none",borderRadius:6,fontSize:13,cursor:"pointer",background:filter===f?"#f3f4f6":"transparent",color:filter===f?"#1a1a1a":"#6b7280",fontWeight:filter===f?600:400}}>{f}</button>
+        ))}
+        <span style={{marginLeft:"auto",fontSize:12,color:"#9ca3af",alignSelf:"center"}}>{shown.length} contract{shown.length!==1?"s":""}</span>
+      </div>
+
+      <div style={{display:"flex",flexDirection:"column",gap:8}}>
+        {shown.map(c => {
+          const ct = tasks.filter(t=>t.cid===c.id);
+          const isExp = expanded===c.id;
+          return (
+            <div key={c.id} style={{background:"#fff",border:"1px solid #e5e7eb",borderLeft:`3px solid ${lborder(c.status)}`,borderRadius:10,overflow:"hidden"}}>
+              <div style={{padding:"0.875rem 1.25rem",display:"flex",alignItems:"center",gap:12,cursor:"pointer"}} onClick={()=>setExpanded(isExp?null:c.id)}>
+                <div style={{flex:1,minWidth:0}}>
+                  <div style={{display:"flex",alignItems:"center",gap:8,marginBottom:4,flexWrap:"wrap"}}>
+                    <i className="ti ti-file-description" style={{fontSize:14,color:"#9ca3af",flexShrink:0}} aria-hidden="true"/>
+                    <span style={{fontWeight:600,fontSize:14}}>{c.title}</span>
+                    <span style={{fontSize:11,color:"#9ca3af",flexShrink:0}}>{c.cid}</span>
+                    <Badge status={c.status}/>
+                  </div>
+                  <div style={{display:"flex",alignItems:"center",gap:10,paddingLeft:22}}>
+                    <div style={{display:"flex"}}>{ct.slice(0,4).map((t,i)=><div key={i} style={{marginLeft:i?-5:0,border:"2px solid #fff",borderRadius:"50%"}}><Av name={t.name} size={20}/></div>)}</div>
+                    <span style={{fontSize:12,color:"#6b7280"}}>{ct.length} reviewer{ct.length!==1?"s":""}</span>
+                    <span style={{fontSize:12,color:"#6b7280"}}>Due {fmt(c.due)}</span>
+                  </div>
+                </div>
+                <i className={`ti ti-chevron-${isExp?"up":"down"}`} style={{fontSize:14,color:"#9ca3af",flexShrink:0}} aria-hidden="true"/>
+              </div>
+              {isExp && (
+                <div style={{borderTop:"1px solid #e5e7eb",padding:"0.875rem 1.25rem",background:"#f9fafb"}}>
+                  {c.notes && <p style={{fontSize:13,color:"#6b7280",margin:"0 0 0.875rem",padding:"8px 12px",background:"#fff",borderRadius:8,border:"1px solid #e5e7eb"}}><span style={{fontWeight:600,color:"#1a1a1a"}}>Notes: </span>{c.notes}</p>}
+                  <p style={{fontSize:11,fontWeight:600,color:"#9ca3af",margin:"0 0 8px",textTransform:"uppercase",letterSpacing:"0.04em"}}>Reviewer tasks</p>
+                  <div style={{display:"flex",flexDirection:"column",gap:6}}>
+                    {ct.map((t,i) => (
+                      <div key={i} style={{display:"flex",alignItems:"center",gap:10,padding:"8px 10px",background:"#fff",borderRadius:8,border:"1px solid #e5e7eb"}}>
+                        <Av name={t.name} size={28}/>
+                        <div style={{flex:1}}><p style={{margin:0,fontSize:13,fontWeight:500}}>{t.name}</p><p style={{margin:0,fontSize:11,color:"#6b7280"}}>{t.email}</p></div>
+                        <div style={{textAlign:"right"}}>
+                          <Badge status={t.status}/>
+                          {t.reminded && <p style={{margin:"3px 0 0",fontSize:11,color:"#9ca3af"}}>Reminded {fmt(t.reminded)}</p>}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </div>
+          );
+        })}
+        {shown.length===0 && <p style={{textAlign:"center",color:"#9ca3af",padding:"3rem 0",fontSize:13}}>No contracts in this category</p>}
+      </div>
+    </div>
+  );
+}
+
+/* ── APP ── */
+const SAMPLE_CONTRACTS = [
+  {id:1,title:"Vendor NDA – ABC Tech.pdf",cid:"CTR-1",status:"Pending",due:"2026-05-13",notes:"Focus on section 4 — confidentiality and IP assignment clauses",url:"#"},
+  {id:2,title:"MSA – GlobalServices Inc.pdf",cid:"CTR-2",status:"Reviewed",due:"2026-05-10",notes:"Standard MSA, pay attention to termination clause",url:"#"},
+  {id:3,title:"SaaS Agreement – TechVendor.pdf",cid:"CTR-3",status:"Needs Changes",due:"2026-05-14",notes:"Data processing agreement section needs legal review",url:"#"},
+  {id:4,title:"Contractor Agreement – Design Co.pdf",cid:"CTR-4",status:"Pending",due:"2026-05-16",notes:"IP ownership clause on page 7",url:"#"},
+];
+const SAMPLE_TASKS = [
+  {id:1,cid:1,name:"Marcus Williams",email:"marcus@itsmorse.com",status:"Pending",sent:"2026-05-09",due:"2026-05-13",reminded:"2026-05-15"},
+  {id:2,cid:1,name:"Sarah Chen",email:"sarah@itsmorse.com",status:"Pending",sent:"2026-05-09",due:"2026-05-13",reminded:"2026-05-15"},
+  {id:3,cid:2,name:"Marcus Williams",email:"marcus@itsmorse.com",status:"Reviewed",sent:"2026-05-08",due:"2026-05-10",reminded:null},
+  {id:4,cid:3,name:"James Patel",email:"james@itsmorse.com",status:"Needs Changes",sent:"2026-05-08",due:"2026-05-14",reminded:"2026-05-15"},
+  {id:5,cid:4,name:"Marcus Williams",email:"marcus@itsmorse.com",status:"Pending",sent:"2026-05-10",due:"2026-05-16",reminded:null},
+];
+
+function App() {
+  const [contracts, setContracts] = useState(SAMPLE_CONTRACTS);
+  const [tasks, setTasks] = useState(SAMPLE_TASKS);
+  return (
+    <div style={{minHeight:"100vh"}}>
+      <div style={{borderBottom:"1px solid #e5e7eb",padding:"0 1.5rem",display:"flex",alignItems:"center",justifyContent:"space-between",height:52,background:"#fff",position:"sticky",top:0,zIndex:10}}>
+        <div style={{display:"flex",alignItems:"center",gap:8}}>
+          <i className="ti ti-file-certificate" style={{fontSize:18,color:"#185FA5"}} aria-hidden="true"/>
+          <span style={{fontWeight:700,fontSize:15,letterSpacing:"-0.01em"}}>ContractFlow</span>
+          <span style={{fontSize:11,color:"#6b7280",padding:"2px 7px",background:"#f3f4f6",borderRadius:5,border:"1px solid #e5e7eb"}}>itsmorse.com</span>
+        </div>
+        <div style={{display:"flex",alignItems:"center",gap:8}}>
+          <Av name="Shameka Johnson" size={26}/>
+          <span style={{fontSize:12,color:"#6b7280"}}>Shameka Johnson</span>
+        </div>
+      </div>
+      <ManagerView contracts={contracts} tasks={tasks} setContracts={setContracts} setTasks={setTasks}/>
+    </div>
+  );
+}
+
+ReactDOM.render(<App/>, document.getElementById("root"));
+</script>
+</body>
+</html>
